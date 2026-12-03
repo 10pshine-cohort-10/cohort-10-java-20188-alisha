@@ -14,6 +14,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -65,6 +67,30 @@ class AuthServiceImplTest {
         when(userRepository.existsByEmailIgnoreCase("alex@apex.com")).thenReturn(true);
 
         assertThrows(DuplicateResourceException.class, () -> authService.register(req));
+    }
+
+    @Test
+    @SuppressWarnings("null")
+    void registerNormalizesEmailIndependentlyOfDefaultLocale() {
+        Locale originalLocale = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            RegisterRequest req = new RegisterRequest();
+            req.setFullName("Alice");
+            req.setIdentifier("ALICE@example.com");
+            req.setPassword("Password123!");
+
+            when(userRepository.existsByEmailIgnoreCase("ALICE@example.com")).thenReturn(false);
+            when(passwordEncoder.encode("Password123!")).thenReturn("encodedPwd");
+            when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(tokenProvider.generateToken(any())).thenReturn("jwt-token");
+
+            AuthResponse response = authService.register(req);
+
+            assertEquals("alice@example.com", response.getUser().getEmail());
+        } finally {
+            Locale.setDefault(originalLocale);
+        }
     }
 
 }

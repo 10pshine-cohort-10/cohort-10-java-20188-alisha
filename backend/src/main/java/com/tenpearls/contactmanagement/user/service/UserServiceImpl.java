@@ -43,6 +43,9 @@ public class UserServiceImpl implements UserService {
         String phone = request.getPhone() != null && !request.getPhone().isBlank()
                 ? request.getPhone().trim()
                 : null;
+        if (phone != null && phone.contains("@")) {
+            throw new IllegalArgumentException("Phone number must not contain '@'.");
+        }
         if (phone == null && user.getEmail() == null) {
             throw new IllegalArgumentException("An account must keep at least one login identifier (email or phone).");
         }

@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -57,7 +58,7 @@ public class AuthServiceImpl implements AuthService {
         user.setId("usr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
         user.setFullName(request.getFullName().trim());
         if (isEmail) {
-            user.setEmail(identifier.toLowerCase());
+            user.setEmail(identifier.toLowerCase(Locale.ROOT));
         } else {
             user.setPhone(identifier);
         }

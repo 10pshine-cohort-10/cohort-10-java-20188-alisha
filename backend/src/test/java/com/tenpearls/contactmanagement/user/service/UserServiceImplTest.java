@@ -2,6 +2,7 @@ package com.tenpearls.contactmanagement.user.service;
 
 import com.tenpearls.contactmanagement.common.exception.InvalidCredentialsException;
 import com.tenpearls.contactmanagement.user.dto.ChangePasswordRequest;
+import com.tenpearls.contactmanagement.user.dto.UpdateProfileRequest;
 import com.tenpearls.contactmanagement.user.entity.User;
 import com.tenpearls.contactmanagement.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,5 +72,17 @@ class UserServiceImplTest {
 
         assertThrows(InvalidCredentialsException.class, () -> userService.changePassword("usr_001", request));
         verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void updateProfileRejectsPhoneContainingAtSignBeforeSaving() {
+        UpdateProfileRequest request = new UpdateProfileRequest();
+        request.setFullName("Alex");
+        request.setPhone("alex@example.com");
+
+        when(userRepository.findById("usr_001")).thenReturn(Optional.of(existingUser));
+
+        assertThrows(IllegalArgumentException.class, () -> userService.updateProfile("usr_001", request));
+        verify(userRepository, never()).save(Objects.requireNonNull(existingUser));
     }
 }
