@@ -8,12 +8,14 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -100,5 +102,18 @@ class GlobalExceptionHandlerTest {
 
         assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, response.getStatusCode());
         assertEquals(List.of(MediaType.APPLICATION_XML), response.getHeaders().getAccept());
+    }
+
+    @Test
+    void uniqueConstraintViolationReturnsConflict() {
+        DataIntegrityViolationException exception = new DataIntegrityViolationException(
+                "duplicate value", new SQLException("duplicate value", "23505"));
+
+        ResponseEntity<ApiErrorResponse> response =
+                handler.handleDataIntegrityViolation(exception, request);
+        ApiErrorResponse body = Objects.requireNonNull(response.getBody());
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+        assertEquals("Conflict", body.getError());
     }
 }
