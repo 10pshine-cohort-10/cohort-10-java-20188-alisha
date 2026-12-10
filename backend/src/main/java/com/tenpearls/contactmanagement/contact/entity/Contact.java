@@ -5,8 +5,10 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import org.hibernate.annotations.DynamicUpdate;
 
 @Entity
+@DynamicUpdate
 @Table(name = "contacts", indexes = {
     @Index(name = "ix_contacts_user_lastname", columnList = "user_id, last_name, first_name")
 })

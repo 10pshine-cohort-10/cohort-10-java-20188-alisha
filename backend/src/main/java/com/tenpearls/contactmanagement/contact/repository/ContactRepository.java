@@ -1,9 +1,11 @@
 package com.tenpearls.contactmanagement.contact.repository;
 
 import com.tenpearls.contactmanagement.contact.entity.Contact;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -14,6 +16,9 @@ import java.util.Optional;
 public interface ContactRepository extends JpaRepository<Contact, String> {
 
     Optional<Contact> findByIdAndUserId(String id, String userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Contact> findLockedByIdAndUserId(String id, String userId);
 
     @Query("SELECT DISTINCT c FROM Contact c " +
            "LEFT JOIN c.emails e " +

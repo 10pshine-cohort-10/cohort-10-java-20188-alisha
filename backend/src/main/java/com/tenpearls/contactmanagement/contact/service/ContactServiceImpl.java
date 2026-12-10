@@ -13,8 +13,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -77,7 +79,7 @@ public class ContactServiceImpl implements ContactService {
     @Override
     public boolean toggleFavorite(String userId, String contactId) {
         Contact contact = Objects.requireNonNull(
-                contactRepository.findByIdAndUserId(contactId, userId)
+                contactRepository.findLockedByIdAndUserId(contactId, userId)
                         .orElseThrow(() -> new ResourceNotFoundException("Contact not found with ID: " + contactId)));
         boolean nextState = !Boolean.TRUE.equals(contact.getIsFavorite());
         contact.setIsFavorite(nextState);
@@ -122,6 +124,26 @@ public class ContactServiceImpl implements ContactService {
     }
 
     private void applyRequestToEntity(Contact contact, ContactRequest request) {
+        Set<String> emailRequestIds = new HashSet<>();
+        if (request.getEmails() != null) {
+            for (ContactRequest.EmailItem item : request.getEmails()) {
+                String id = item.getId();
+                if (id != null && !id.isBlank() && !emailRequestIds.add(id)) {
+                    throw new IllegalArgumentException("Email IDs must be unique.");
+                }
+            }
+        }
+
+        Set<String> phoneRequestIds = new HashSet<>();
+        if (request.getPhones() != null) {
+            for (ContactRequest.PhoneItem item : request.getPhones()) {
+                String id = item.getId();
+                if (id != null && !id.isBlank() && !phoneRequestIds.add(id)) {
+                    throw new IllegalArgumentException("Phone IDs must be unique.");
+                }
+            }
+        }
+
         contact.setFirstName(request.getFirstName().trim());
         contact.setLastName(request.getLastName().trim());
         contact.setTitle(request.getTitle() != null ? request.getTitle().trim() : null);
