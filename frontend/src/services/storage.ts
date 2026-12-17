@@ -149,6 +149,13 @@ export class ContactStorageService {
     }
   }
 
+  private async withStorageLock<T>(name: string, operation: () => T): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request(`cms:${name}`, () => operation());
+    }
+    return operation();
+  }
+
   private saveContacts(): boolean {
     try {
       localStorage.setItem(STORAGE_KEY_CONTACTS, JSON.stringify(this.contacts));
@@ -299,43 +306,40 @@ export class ContactStorageService {
       const salt = createSalt();
       const passwordHash = await hashPassword(data.password, salt);
 
-      // Re-read after hashing so concurrent registrations are included.
-      let committedUsers = users;
-      try {
-        const latestRaw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
-        const latestParsed: unknown = JSON.parse(latestRaw);
-        if (Array.isArray(latestParsed)) {
-          committedUsers = latestParsed.filter(isRecord) as typeof users;
-        }
-      } catch {
-        committedUsers = users;
-      }
+      const registrationCommitted = await this.withStorageLock('credentials', () => {
+        const latestParsed: unknown = JSON.parse(
+          localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
+        );
+        const committedUsers = Array.isArray(latestParsed)
+          ? latestParsed.filter(isRecord) as typeof users
+          : [];
+        const conflict = committedUsers.some(
+          (u) =>
+            u.identifier?.toLowerCase() === cleanIdent ||
+            u.user.email?.toLowerCase() === cleanIdent ||
+            (isPhone
+              && typeof u.user.phone === 'string'
+              && u.user.phone.replace(/\D/g, '').length > 0
+              && u.user.phone.replace(/\D/g, '') === normalizedPhone)
+        );
+        if (conflict) return false;
 
-      const conflict = committedUsers.some(
-        (u) =>
-          u.identifier?.toLowerCase() === cleanIdent ||
-          u.user.email?.toLowerCase() === cleanIdent ||
-          (isPhone
-            && typeof u.user.phone === 'string'
-            && u.user.phone.replace(/\D/g, '').length > 0
-            && u.user.phone.replace(/\D/g, '') === normalizedPhone)
-      );
-      if (conflict) {
+        committedUsers.push({
+          id: newUser.id,
+          identifier: cleanIdent,
+          passwordHash,
+          salt,
+          user: newUser,
+        });
+        localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(committedUsers));
+        return true;
+      });
+      if (!registrationCommitted) {
         return {
           success: false,
           message: 'An account with this email or phone number is already registered.',
         };
       }
-
-      committedUsers.push({
-        id: newUser.id,
-        identifier: cleanIdent,
-        passwordHash,
-        salt,
-        user: newUser,
-      });
-
-      localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(committedUsers));
 
       this.currentUser = newUser;
       if (!this.saveCurrentUser()) {
@@ -416,20 +420,23 @@ export class ContactStorageService {
       const newSalt = createSalt();
       const newPasswordHash = await hashPassword(newPass, newSalt);
 
-      // Re-read the committed registry after hashing and update only this account.
-      const latestParsed: unknown = JSON.parse(
-        localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
-      );
-      const latestUsers = Array.isArray(latestParsed)
-        ? latestParsed.filter(isRecord) as typeof users
-        : [];
-      const latestIndex = latestUsers.findIndex((u) => u.id === authenticatedUser.id);
-      if (latestIndex === -1) {
+      const passwordUpdated = await this.withStorageLock('credentials', () => {
+        const latestParsed: unknown = JSON.parse(
+          localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
+        );
+        const latestUsers = Array.isArray(latestParsed)
+          ? latestParsed.filter(isRecord) as typeof users
+          : [];
+        const latestIndex = latestUsers.findIndex((u) => u.id === authenticatedUser.id);
+        if (latestIndex === -1) return false;
+        latestUsers[latestIndex].passwordHash = newPasswordHash;
+        latestUsers[latestIndex].salt = newSalt;
+        localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(latestUsers));
+        return true;
+      });
+      if (!passwordUpdated) {
         return { success: false, message: 'Credential record does not exist.' };
       }
-      latestUsers[latestIndex].passwordHash = newPasswordHash;
-      latestUsers[latestIndex].salt = newSalt;
-      localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(latestUsers));
 
       slf4j.info(
         'c.e.cms.service.UserServiceImpl',
@@ -442,7 +449,7 @@ export class ContactStorageService {
     }
   }
 
-  public updateProfile(updates: Partial<User>): { success: boolean; message: string; user: User } {
+  public async updateProfile(updates: Partial<User>): Promise<{ success: boolean; message: string; user: User }> {
     if (!this.currentUser) {
       throw new Error('Not logged in');
     }
@@ -460,9 +467,11 @@ export class ContactStorageService {
     if (nextEmail) updatedUser.email = nextEmail;
     if (nextPhone) updatedUser.phone = nextPhone;
     try {
-      const rawUsers = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
-      const parsedUsers: unknown = JSON.parse(rawUsers);
-      if (Array.isArray(parsedUsers)) {
+      const profileResult = await this.withStorageLock('credentials', () => {
+        const parsedUsers: unknown = JSON.parse(
+          localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
+        );
+        if (!Array.isArray(parsedUsers)) return 'invalid';
         const users = parsedUsers.filter(isRecord);
         const nextEmailNormalized = nextEmail?.toLowerCase();
         const nextPhoneNormalized = nextPhone?.replace(/\D/g, '');
@@ -475,16 +484,24 @@ export class ContactStorageService {
             || (nextPhoneNormalized && phone.length > 0 && phone === nextPhoneNormalized);
         });
         if (conflict) {
-          return { success: false, message: 'That email or phone is already used by another account.', user: this.currentUser };
+          return 'conflict';
         }
         const userRecord = users.find((entry) => entry.id === updatedUser.id);
         if (!userRecord || !isRecord(userRecord.user)) {
-          return { success: false, message: 'Credential record does not exist.', user: this.currentUser };
+          return 'missing';
         }
         userRecord.user = updatedUser;
         userRecord.identifier = (updatedUser.email || updatedUser.phone || '').trim().toLowerCase();
         localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(users));
-      } else {
+        return 'saved';
+      });
+      if (profileResult === 'conflict') {
+        return { success: false, message: 'That email or phone is already used by another account.', user: this.currentUser };
+      }
+      if (profileResult === 'missing') {
+        return { success: false, message: 'Credential record does not exist.', user: this.currentUser };
+      }
+      if (profileResult === 'invalid') {
         return { success: false, message: 'Could not read registered user data.', user: this.currentUser };
       }
     } catch (error) {
@@ -624,7 +641,8 @@ export class ContactStorageService {
     return this.contacts.filter((contact) => contact.userId === this.currentUser?.id);
   }
 
-  public createContact(data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>): Contact {
+  public async createContact(data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>): Promise<Contact> {
+    return this.withStorageLock('contacts', () => {
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
@@ -652,9 +670,11 @@ export class ContactStorageService {
     );
 
     return newContact;
+    });
   }
 
-  public updateContact(id: string, updates: Partial<Omit<Contact, 'id' | 'userId' | 'createdAt'>>): Contact {
+  public async updateContact(id: string, updates: Partial<Omit<Contact, 'id' | 'userId' | 'createdAt'>>): Promise<Contact> {
+    return this.withStorageLock('contacts', () => {
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -684,9 +704,11 @@ export class ContactStorageService {
     );
 
     return updated;
+    });
   }
 
-  public toggleFavorite(id: string): boolean {
+  public async toggleFavorite(id: string): Promise<boolean> {
+    return this.withStorageLock('contacts', () => {
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -706,9 +728,11 @@ export class ContactStorageService {
       `Contact [${contact.firstName} ${contact.lastName}] favorite toggled to: ${contact.isFavorite}`
     );
     return contact.isFavorite;
+    });
   }
 
-  public deleteContact(id: string): boolean {
+  public async deleteContact(id: string): Promise<boolean> {
+    return this.withStorageLock('contacts', () => {
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const target = this.contacts.find((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -731,9 +755,11 @@ export class ContactStorageService {
     );
 
     return true;
+    });
   }
 
-  public bulkDelete(ids: string[]): number {
+  public async bulkDelete(ids: string[]): Promise<number> {
+    return this.withStorageLock('contacts', () => {
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const initialCount = this.contacts.filter((c) => c.userId === this.currentUser?.id).length;
@@ -752,9 +778,11 @@ export class ContactStorageService {
     );
 
     return deletedCount;
+    });
   }
 
-  public resetToDefaults() {
+  public async resetToDefaults(): Promise<void> {
+    return this.withStorageLock('contacts', () => {
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
@@ -771,9 +799,11 @@ export class ContactStorageService {
       'c.e.cms.repository.DatabaseSeeder',
       `Database reset to default enterprise sample dataset (${INITIAL_CONTACTS.length} records).`
     );
+    });
   }
 
-  public importContacts(rawContacts: Partial<Contact>[]): number {
+  public async importContacts(rawContacts: Partial<Contact>[]): Promise<number> {
+    return this.withStorageLock('contacts', () => {
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
@@ -818,6 +848,7 @@ export class ContactStorageService {
       `Batch import completed successfully. Imported ${imported} new contacts into persistence layer.`
     );
     return imported;
+    });
   }
 
   private importEmails(value: unknown): Contact['emails'] {
