@@ -8,6 +8,7 @@ import { Contact, EmailEntry, EmailLabel, PhoneEntry, PhoneLabel, User } from '.
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const TOKEN_KEY = 'cms_jwt_token';
 let inMemoryAuthToken: string | null = null;
+let tokenPersistencePending = false;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -43,9 +44,8 @@ const parsePhoneLabel = (value: unknown): PhoneLabel => {
 const parseCategory = (value: unknown): Contact['category'] => {
   if (value === undefined || value === null) return 'General';
   if (typeof value === 'string') {
-    const category = value.trim();
-    if (!category) return 'General';
-    if (category) return category;
+    if (!value.trim()) return 'General';
+    return value;
   }
   throw new Error('Invalid API response: contact category is unsupported.');
 };
@@ -139,9 +139,9 @@ export const isBackendApiEnabled = (): boolean =>
 export function getAuthToken(): string | null {
   try {
     const saved = localStorage.getItem(TOKEN_KEY);
-    if (saved !== null) {
+    if (!tokenPersistencePending && saved !== null) {
       inMemoryAuthToken = saved;
-    } else {
+    } else if (!tokenPersistencePending) {
       inMemoryAuthToken = null;
     }
   } catch {
@@ -158,8 +158,9 @@ export function setAuthToken(token: string | null) {
     } else {
       localStorage.removeItem(TOKEN_KEY);
     }
+    tokenPersistencePending = false;
   } catch {
-    // Keep the in-memory token usable if persistence is unavailable.
+    tokenPersistencePending = true;
   }
 }
 

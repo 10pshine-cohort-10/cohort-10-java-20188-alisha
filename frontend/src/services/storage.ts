@@ -51,6 +51,32 @@ const isValidContact = (value: unknown): value is Contact =>
   && Array.isArray(value.phones)
   && value.phones.every(isPhoneEntry);
 
+const isValidUser = (value: unknown): value is User =>
+  isRecord(value)
+  && typeof value.id === 'string'
+  && typeof value.fullName === 'string'
+  && typeof value.role === 'string'
+  && typeof value.createdAt === 'string'
+  && typeof value.lastLogin === 'string'
+  && (value.email === undefined || typeof value.email === 'string')
+  && (value.phone === undefined || typeof value.phone === 'string');
+
+interface CredentialRecord {
+  id: string;
+  identifier: string;
+  passwordHash: string;
+  salt?: string;
+  user: User;
+}
+
+const isCredentialRecord = (value: unknown): value is CredentialRecord =>
+  isRecord(value)
+  && typeof value.id === 'string'
+  && typeof value.identifier === 'string'
+  && typeof value.passwordHash === 'string'
+  && (value.salt === undefined || typeof value.salt === 'string')
+  && isValidUser(value.user);
+
 const hashPassword = async (password: string, salt: string): Promise<string> => {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -87,6 +113,7 @@ export interface ContactsResponse {
 export class ContactStorageService {
   private contacts: Contact[] = [];
   private currentUser: User | null = null;
+  private sessionGeneration = 0;
 
   constructor() {
     if (!isBackendApiEnabled()) this.init();
@@ -106,7 +133,7 @@ export class ContactStorageService {
       const savedUser = localStorage.getItem(STORAGE_KEY_USER);
       if (savedUser !== null) {
         const parsedUser: unknown = JSON.parse(savedUser);
-        this.currentUser = isRecord(parsedUser) ? parsedUser as unknown as User : null;
+        this.currentUser = isValidUser(parsedUser) ? parsedUser : null;
       } else {
         this.currentUser = { ...INITIAL_USER };
         this.saveCurrentUser();
@@ -156,6 +183,15 @@ export class ContactStorageService {
     return operation();
   }
 
+  private captureContactSession(): { userId: string | null; generation: number } {
+    return { userId: this.currentUser?.id || null, generation: this.sessionGeneration };
+  }
+
+  private isContactSessionCurrent(snapshot: { userId: string | null; generation: number }): boolean {
+    return this.currentUser?.id === snapshot.userId
+      && this.sessionGeneration === snapshot.generation;
+  }
+
   private saveContacts(): boolean {
     try {
       localStorage.setItem(STORAGE_KEY_CONTACTS, JSON.stringify(this.contacts));
@@ -191,7 +227,7 @@ export class ContactStorageService {
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
       const parsed: unknown = JSON.parse(raw);
       const users = Array.isArray(parsed)
-        ? parsed.filter(isRecord) as Array<{ id: string; identifier: string; passwordHash: string; salt?: string; user: User }>
+        ? parsed.filter(isCredentialRecord)
         : [];
       const trimmed = identifier.trim();
       const cleanIdent = trimmed.toLowerCase();
@@ -227,6 +263,7 @@ export class ContactStorageService {
         lastLogin: new Date().toISOString(),
       };
       this.currentUser = updatedUser;
+      this.sessionGeneration++;
       if (!this.saveCurrentUser()) {
         this.currentUser = null;
         return { success: false, message: 'Could not persist the user session.' };
@@ -256,7 +293,7 @@ export class ContactStorageService {
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
       const parsed: unknown = JSON.parse(raw);
       const users = Array.isArray(parsed)
-        ? parsed.filter(isRecord) as Array<{ id: string; identifier: string; passwordHash: string; salt: string; user: User }>
+        ? parsed.filter(isCredentialRecord)
         : [];
       const normalizedPhone = cleanIdent.replace(/\D/g, '');
       const isPhone = !isEmail && normalizedPhone.length > 0;
@@ -311,7 +348,7 @@ export class ContactStorageService {
           localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
         );
         const committedUsers = Array.isArray(latestParsed)
-          ? latestParsed.filter(isRecord) as typeof users
+          ? latestParsed.filter(isCredentialRecord)
           : [];
         const conflict = committedUsers.some(
           (u) =>
@@ -342,6 +379,7 @@ export class ContactStorageService {
       }
 
       this.currentUser = newUser;
+      this.sessionGeneration++;
       if (!this.saveCurrentUser()) {
         this.currentUser = null;
         return { success: false, message: 'Registration failed to persist the user session.' };
@@ -367,7 +405,15 @@ export class ContactStorageService {
       this.contacts.unshift(sample1);
       if (!this.saveContacts()) {
         this.contacts = this.contacts.filter((contact) => contact.id !== sample1.id);
-        return { success: false, message: 'Registration failed to persist contact state.' };
+        slf4j.warn(
+          'c.e.cms.service.ContactServiceImpl',
+          'Account registered, but default sample contact could not be persisted.'
+        );
+        return {
+          success: true,
+          message: 'Account registered successfully, but sample contacts could not be saved.',
+          user: newUser,
+        };
       }
 
       slf4j.info(
@@ -396,6 +442,7 @@ export class ContactStorageService {
     }
 
     const authenticatedUser = this.currentUser;
+    const initiatingGeneration = this.sessionGeneration;
     slf4j.info(
       'c.e.cms.controller.UserController',
       `Change password request initiated for user [${authenticatedUser.id}]`
@@ -403,7 +450,8 @@ export class ContactStorageService {
 
     try {
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
-      const users: Array<{ id: string; identifier: string; passwordHash: string; salt?: string; user: User }> = JSON.parse(raw);
+      const parsedUsers: unknown = JSON.parse(raw);
+      const users = Array.isArray(parsedUsers) ? parsedUsers.filter(isCredentialRecord) : [];
 
       const userIndex = users.findIndex((u) => u.id === authenticatedUser.id);
       if (userIndex === -1) {
@@ -421,11 +469,14 @@ export class ContactStorageService {
       const newPasswordHash = await hashPassword(newPass, newSalt);
 
       const passwordUpdated = await this.withStorageLock('credentials', () => {
+        if (this.sessionGeneration !== initiatingGeneration || this.currentUser?.id !== authenticatedUser.id) {
+          return false;
+        }
         const latestParsed: unknown = JSON.parse(
           localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
         );
         const latestUsers = Array.isArray(latestParsed)
-          ? latestParsed.filter(isRecord) as typeof users
+          ? latestParsed.filter(isCredentialRecord)
           : [];
         const latestIndex = latestUsers.findIndex((u) => u.id === authenticatedUser.id);
         if (latestIndex === -1) return false;
@@ -453,8 +504,10 @@ export class ContactStorageService {
     if (!this.currentUser) {
       throw new Error('Not logged in');
     }
+    const initiatingUser = this.currentUser;
+    const initiatingGeneration = this.sessionGeneration;
     const updatedUser: User = {
-      ...this.currentUser,
+      ...initiatingUser,
       ...Object.fromEntries(
         Object.entries(updates).filter(([, value]) => value !== undefined)
       ),
@@ -468,11 +521,14 @@ export class ContactStorageService {
     if (nextPhone) updatedUser.phone = nextPhone;
     try {
       const profileResult = await this.withStorageLock('credentials', () => {
+        if (this.sessionGeneration !== initiatingGeneration || this.currentUser?.id !== initiatingUser.id) {
+          return 'stale';
+        }
         const parsedUsers: unknown = JSON.parse(
           localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
         );
         if (!Array.isArray(parsedUsers)) return 'invalid';
-        const users = parsedUsers.filter(isRecord);
+        const users = parsedUsers.filter(isCredentialRecord);
         const nextEmailNormalized = nextEmail?.toLowerCase();
         const nextPhoneNormalized = nextPhone?.replace(/\D/g, '');
         const conflict = users.some((entry) => {
@@ -498,6 +554,9 @@ export class ContactStorageService {
       if (profileResult === 'conflict') {
         return { success: false, message: 'That email or phone is already used by another account.', user: this.currentUser };
       }
+      if (profileResult === 'stale') {
+        return { success: false, message: 'Profile update was superseded by a session change.', user: this.currentUser };
+      }
       if (profileResult === 'missing') {
         return { success: false, message: 'Credential record does not exist.', user: this.currentUser };
       }
@@ -507,6 +566,9 @@ export class ContactStorageService {
     } catch (error) {
       slf4j.error('c.e.cms.service.UserServiceImpl', 'Failed to persist registered profile changes', String(error));
       return { success: false, message: 'Could not persist user profile changes.', user: this.currentUser };
+    }
+    if (this.sessionGeneration !== initiatingGeneration || this.currentUser?.id !== initiatingUser.id) {
+      return { success: false, message: 'Profile update was superseded by a session change.', user: this.currentUser };
     }
     this.currentUser = updatedUser;
     if (!this.saveCurrentUser()) {
@@ -522,6 +584,7 @@ export class ContactStorageService {
   public logout() {
     const userId = this.currentUser?.id || 'anonymous';
     this.currentUser = null;
+    this.sessionGeneration++;
     this.saveCurrentUser();
     slf4j.info('c.e.cms.security.SecurityContextHolder', `User session invalidated for [${userId}].`);
   }
@@ -642,7 +705,9 @@ export class ContactStorageService {
   }
 
   public async createContact(data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>): Promise<Contact> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
@@ -674,7 +739,9 @@ export class ContactStorageService {
   }
 
   public async updateContact(id: string, updates: Partial<Omit<Contact, 'id' | 'userId' | 'createdAt'>>): Promise<Contact> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -708,7 +775,9 @@ export class ContactStorageService {
   }
 
   public async toggleFavorite(id: string): Promise<boolean> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -732,7 +801,9 @@ export class ContactStorageService {
   }
 
   public async deleteContact(id: string): Promise<boolean> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const target = this.contacts.find((c) => c.id === id && c.userId === this.currentUser?.id);
@@ -759,7 +830,9 @@ export class ContactStorageService {
   }
 
   public async bulkDelete(ids: string[]): Promise<number> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
     const initialCount = this.contacts.filter((c) => c.userId === this.currentUser?.id).length;
@@ -782,7 +855,9 @@ export class ContactStorageService {
   }
 
   public async resetToDefaults(): Promise<void> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
@@ -803,7 +878,9 @@ export class ContactStorageService {
   }
 
   public async importContacts(rawContacts: Partial<Contact>[]): Promise<number> {
+    const session = this.captureContactSession();
     return this.withStorageLock('contacts', () => {
+    if (!this.isContactSessionCurrent(session) || !session.userId) throw new Error('Session changed before contact operation.');
     if (!this.currentUser) throw new Error('Not logged in');
     this.refreshContactsFromStorage();
     const previousContacts = [...this.contacts];
