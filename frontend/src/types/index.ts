@@ -34,7 +34,7 @@ export interface Contact {
   state?: string;
   country?: string;
   notes?: string;
-  category?: 'Clients' | 'Partners' | 'Vendors' | 'Team' | 'General';
+  category?: string;
   isFavorite: boolean;
   avatarColor?: string;
   createdAt: string;

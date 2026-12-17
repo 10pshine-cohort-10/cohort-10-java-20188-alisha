@@ -104,8 +104,9 @@ export class ContactStorageService {
       }
 
       const savedUser = localStorage.getItem(STORAGE_KEY_USER);
-      if (savedUser) {
-        this.currentUser = JSON.parse(savedUser);
+      if (savedUser !== null) {
+        const parsedUser: unknown = JSON.parse(savedUser);
+        this.currentUser = isRecord(parsedUser) ? parsedUser as unknown as User : null;
       } else {
         this.currentUser = { ...INITIAL_USER };
         this.saveCurrentUser();
@@ -135,23 +136,40 @@ export class ContactStorageService {
     }));
   }
 
-  private saveContacts() {
+  private refreshContactsFromStorage() {
     try {
-      localStorage.setItem(STORAGE_KEY_CONTACTS, JSON.stringify(this.contacts));
-    } catch (e) {
-      slf4j.error('c.e.cms.repository.ContactRepository', 'Failed to persist contacts state', String(e));
+      const saved = localStorage.getItem(STORAGE_KEY_CONTACTS);
+      if (!saved) return;
+      const parsed: unknown = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        this.contacts = parsed.filter(isValidContact);
+      }
+    } catch (error) {
+      slf4j.error('c.e.cms.repository.ContactRepository', 'Failed to refresh contacts cache', String(error));
     }
   }
 
-  private saveCurrentUser() {
+  private saveContacts(): boolean {
+    try {
+      localStorage.setItem(STORAGE_KEY_CONTACTS, JSON.stringify(this.contacts));
+      return true;
+    } catch (e) {
+      slf4j.error('c.e.cms.repository.ContactRepository', 'Failed to persist contacts state', String(e));
+      return false;
+    }
+  }
+
+  private saveCurrentUser(): boolean {
     try {
       if (this.currentUser) {
         localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.currentUser));
       } else {
-        localStorage.removeItem(STORAGE_KEY_USER);
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(null));
       }
+      return true;
     } catch (e) {
       slf4j.error('c.e.cms.security.UserSessionManager', 'Failed to persist user session', String(e));
+      return false;
     }
   }
 
@@ -164,14 +182,22 @@ export class ContactStorageService {
     slf4j.info('c.e.cms.controller.AuthController', 'Attempting authentication');
     try {
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
-      const users: Array<{ id: string; identifier: string; passwordHash: string; salt?: string; user: User }> = JSON.parse(raw);
-      
-      const cleanIdent = identifier.trim().toLowerCase();
+      const parsed: unknown = JSON.parse(raw);
+      const users = Array.isArray(parsed)
+        ? parsed.filter(isRecord) as Array<{ id: string; identifier: string; passwordHash: string; salt?: string; user: User }>
+        : [];
+      const trimmed = identifier.trim();
+      const cleanIdent = trimmed.toLowerCase();
+      const normalizedPhone = trimmed.replace(/\D/g, '');
+      const looksLikePhone = normalizedPhone.length > 0 && !trimmed.includes('@');
       const found = users.find(
         (u) =>
           u.identifier?.toLowerCase() === cleanIdent ||
           u.user.email?.toLowerCase() === cleanIdent ||
-          u.user.phone?.replace(/\D/g, '') === cleanIdent.replace(/\D/g, '')
+          (looksLikePhone
+            && typeof u.user.phone === 'string'
+            && u.user.phone.replace(/\D/g, '').length > 0
+            && u.user.phone.replace(/\D/g, '') === normalizedPhone)
       );
 
       // Require the credential stored for the account.
@@ -194,7 +220,10 @@ export class ContactStorageService {
         lastLogin: new Date().toISOString(),
       };
       this.currentUser = updatedUser;
-      this.saveCurrentUser();
+      if (!this.saveCurrentUser()) {
+        this.currentUser = null;
+        return { success: false, message: 'Could not persist the user session.' };
+      }
       slf4j.info(
         'c.e.cms.security.UserSessionManager',
         `Session started for user [${updatedUser.id}].`
@@ -218,14 +247,22 @@ export class ContactStorageService {
       const cleanIdent = data.identifier.trim().toLowerCase();
 
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
-      const users: Array<{ id: string; identifier: string; passwordHash: string; salt: string; user: User }> = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
+      const users = Array.isArray(parsed)
+        ? parsed.filter(isRecord) as Array<{ id: string; identifier: string; passwordHash: string; salt: string; user: User }>
+        : [];
+      const normalizedPhone = cleanIdent.replace(/\D/g, '');
+      const isPhone = !isEmail && normalizedPhone.length > 0;
 
       // Check duplicates
       const exists = users.some(
         (u) =>
           u.identifier?.toLowerCase() === cleanIdent ||
           u.user.email?.toLowerCase() === cleanIdent ||
-          (u.user.phone && u.user.phone.replace(/\D/g, '') === cleanIdent.replace(/\D/g, ''))
+          (isPhone
+            && typeof u.user.phone === 'string'
+            && u.user.phone.replace(/\D/g, '').length > 0
+            && u.user.phone.replace(/\D/g, '') === normalizedPhone)
       );
 
       if (exists) {
@@ -260,18 +297,51 @@ export class ContactStorageService {
       };
 
       const salt = createSalt();
-      users.push({
+      const passwordHash = await hashPassword(data.password, salt);
+
+      // Re-read after hashing so concurrent registrations are included.
+      let committedUsers = users;
+      try {
+        const latestRaw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
+        const latestParsed: unknown = JSON.parse(latestRaw);
+        if (Array.isArray(latestParsed)) {
+          committedUsers = latestParsed.filter(isRecord) as typeof users;
+        }
+      } catch {
+        committedUsers = users;
+      }
+
+      const conflict = committedUsers.some(
+        (u) =>
+          u.identifier?.toLowerCase() === cleanIdent ||
+          u.user.email?.toLowerCase() === cleanIdent ||
+          (isPhone
+            && typeof u.user.phone === 'string'
+            && u.user.phone.replace(/\D/g, '').length > 0
+            && u.user.phone.replace(/\D/g, '') === normalizedPhone)
+      );
+      if (conflict) {
+        return {
+          success: false,
+          message: 'An account with this email or phone number is already registered.',
+        };
+      }
+
+      committedUsers.push({
         id: newUser.id,
         identifier: cleanIdent,
-        passwordHash: await hashPassword(data.password, salt),
+        passwordHash,
         salt,
         user: newUser,
       });
 
-      localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(users));
+      localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(committedUsers));
 
       this.currentUser = newUser;
-      this.saveCurrentUser();
+      if (!this.saveCurrentUser()) {
+        this.currentUser = null;
+        return { success: false, message: 'Registration failed to persist the user session.' };
+      }
 
       // Seed a couple of default sample contacts for newly registered users so screen isn't completely empty
       const sample1: Contact = {
@@ -291,7 +361,10 @@ export class ContactStorageService {
         updatedAt: new Date().toISOString(),
       };
       this.contacts.unshift(sample1);
-      this.saveContacts();
+      if (!this.saveContacts()) {
+        this.contacts = this.contacts.filter((contact) => contact.id !== sample1.id);
+        return { success: false, message: 'Registration failed to persist contact state.' };
+      }
 
       slf4j.info(
         'c.e.cms.service.UserServiceImpl',
@@ -318,34 +391,49 @@ export class ContactStorageService {
       return { success: false, message: 'Unauthorized. Please log in first.' };
     }
 
+    const authenticatedUser = this.currentUser;
     slf4j.info(
       'c.e.cms.controller.UserController',
-      `Change password request initiated for user [${this.currentUser.id}]`
+      `Change password request initiated for user [${authenticatedUser.id}]`
     );
 
     try {
       const raw = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
       const users: Array<{ id: string; identifier: string; passwordHash: string; salt?: string; user: User }> = JSON.parse(raw);
 
-      const userIndex = users.findIndex((u) => u.id === this.currentUser?.id);
-      if (userIndex !== -1) {
-        const stored = users[userIndex];
-        if (!stored.salt || stored.passwordHash !== await hashPassword(currentPass, stored.salt)) {
-          slf4j.warn(
-            'c.e.cms.service.UserServiceImpl',
-            `Password verification failed for user [${this.currentUser.id}]: Current password incorrect.`
-          );
-          return { success: false, message: 'Current password does not match.' };
-        }
-        const newSalt = createSalt();
-        users[userIndex].passwordHash = await hashPassword(newPass, newSalt);
-        users[userIndex].salt = newSalt;
-        localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(users));
+      const userIndex = users.findIndex((u) => u.id === authenticatedUser.id);
+      if (userIndex === -1) {
+        return { success: false, message: 'Credential record does not exist.' };
       }
+      const stored = users[userIndex];
+      if (!stored.salt || stored.passwordHash !== await hashPassword(currentPass, stored.salt)) {
+        slf4j.warn(
+          'c.e.cms.service.UserServiceImpl',
+          `Password verification failed for user [${authenticatedUser.id}]: Current password incorrect.`
+        );
+        return { success: false, message: 'Current password does not match.' };
+      }
+      const newSalt = createSalt();
+      const newPasswordHash = await hashPassword(newPass, newSalt);
+
+      // Re-read the committed registry after hashing and update only this account.
+      const latestParsed: unknown = JSON.parse(
+        localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
+      );
+      const latestUsers = Array.isArray(latestParsed)
+        ? latestParsed.filter(isRecord) as typeof users
+        : [];
+      const latestIndex = latestUsers.findIndex((u) => u.id === authenticatedUser.id);
+      if (latestIndex === -1) {
+        return { success: false, message: 'Credential record does not exist.' };
+      }
+      latestUsers[latestIndex].passwordHash = newPasswordHash;
+      latestUsers[latestIndex].salt = newSalt;
+      localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(latestUsers));
 
       slf4j.info(
         'c.e.cms.service.UserServiceImpl',
-        `Password changed successfully for user [${this.currentUser.id}]. Audit event recorded in SQL Server.`
+        `Password changed successfully for user [${authenticatedUser.id}]. Audit event recorded in SQL Server.`
       );
       return { success: true, message: 'Password has been successfully changed.' };
     } catch (err) {
@@ -358,33 +446,55 @@ export class ContactStorageService {
     if (!this.currentUser) {
       throw new Error('Not logged in');
     }
-    const nextEmail = updates.email !== undefined ? updates.email : this.currentUser.email;
-    const nextPhone = updates.phone !== undefined ? updates.phone : this.currentUser.phone;
+    const updatedUser: User = {
+      ...this.currentUser,
+      ...Object.fromEntries(
+        Object.entries(updates).filter(([, value]) => value !== undefined)
+      ),
+    };
+    const nextEmail = updatedUser.email?.trim();
+    const nextPhone = updatedUser.phone?.trim();
     if (!nextEmail && !nextPhone) {
       return { success: false, message: 'An account must keep at least one email or phone.', user: this.currentUser };
     }
-    const updatedUser = {
-      ...this.currentUser,
-      ...updates,
-    };
+    if (nextEmail) updatedUser.email = nextEmail;
+    if (nextPhone) updatedUser.phone = nextPhone;
     try {
       const rawUsers = localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]';
       const parsedUsers: unknown = JSON.parse(rawUsers);
       if (Array.isArray(parsedUsers)) {
         const users = parsedUsers.filter(isRecord);
-        const userRecord = users.find((entry) => entry.id === updatedUser.id);
-        if (userRecord && isRecord(userRecord.user)) {
-          userRecord.user = updatedUser;
-          userRecord.identifier = (updatedUser.email || updatedUser.phone || '').trim().toLowerCase();
-          localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(users));
+        const nextEmailNormalized = nextEmail?.toLowerCase();
+        const nextPhoneNormalized = nextPhone?.replace(/\D/g, '');
+        const conflict = users.some((entry) => {
+          if (entry.id === updatedUser.id) return false;
+          const record = isRecord(entry.user) ? entry.user : null;
+          const email = record && typeof record.email === 'string' ? record.email.trim().toLowerCase() : '';
+          const phone = record && typeof record.phone === 'string' ? record.phone.replace(/\D/g, '') : '';
+          return (nextEmailNormalized && email === nextEmailNormalized)
+            || (nextPhoneNormalized && phone.length > 0 && phone === nextPhoneNormalized);
+        });
+        if (conflict) {
+          return { success: false, message: 'That email or phone is already used by another account.', user: this.currentUser };
         }
+        const userRecord = users.find((entry) => entry.id === updatedUser.id);
+        if (!userRecord || !isRecord(userRecord.user)) {
+          return { success: false, message: 'Credential record does not exist.', user: this.currentUser };
+        }
+        userRecord.user = updatedUser;
+        userRecord.identifier = (updatedUser.email || updatedUser.phone || '').trim().toLowerCase();
+        localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(users));
+      } else {
+        return { success: false, message: 'Could not read registered user data.', user: this.currentUser };
       }
     } catch (error) {
       slf4j.error('c.e.cms.service.UserServiceImpl', 'Failed to persist registered profile changes', String(error));
       return { success: false, message: 'Could not persist user profile changes.', user: this.currentUser };
     }
     this.currentUser = updatedUser;
-    this.saveCurrentUser();
+    if (!this.saveCurrentUser()) {
+      return { success: false, message: 'Could not persist user profile changes.', user: this.currentUser };
+    }
     slf4j.info(
       'c.e.cms.service.UserServiceImpl',
       `Profile updated for user [${this.currentUser.id} - ${this.currentUser.fullName}]`
@@ -515,6 +625,9 @@ export class ContactStorageService {
   }
 
   public createContact(data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>): Contact {
+    if (!this.currentUser) throw new Error('Not logged in');
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     const colors = ['indigo', 'emerald', 'amber', 'rose', 'cyan', 'purple', 'teal', 'blue', 'slate'];
     const randomColor = colors[Math.floor(Math.random() * colors.length)];
 
@@ -528,7 +641,10 @@ export class ContactStorageService {
     };
 
     this.contacts.unshift(newContact);
-    this.saveContacts();
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist contact.');
+    }
 
     slf4j.info(
       'c.e.cms.service.ContactServiceImpl',
@@ -539,6 +655,8 @@ export class ContactStorageService {
   }
 
   public updateContact(id: string, updates: Partial<Omit<Contact, 'id' | 'userId' | 'createdAt'>>): Contact {
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
     if (index === -1) {
       slf4j.error(
@@ -555,7 +673,10 @@ export class ContactStorageService {
     };
 
     this.contacts[index] = updated;
-    this.saveContacts();
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist contact update.');
+    }
 
     slf4j.info(
       'c.e.cms.service.ContactServiceImpl',
@@ -566,6 +687,8 @@ export class ContactStorageService {
   }
 
   public toggleFavorite(id: string): boolean {
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     const index = this.contacts.findIndex((c) => c.id === id && c.userId === this.currentUser?.id);
     if (index === -1) return false;
     const contact = {
@@ -574,7 +697,10 @@ export class ContactStorageService {
       updatedAt: new Date().toISOString(),
     };
     this.contacts = this.contacts.map((entry, entryIndex) => entryIndex === index ? contact : entry);
-    this.saveContacts();
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist favorite update.');
+    }
     slf4j.debug(
       'c.e.cms.service.ContactServiceImpl',
       `Contact [${contact.firstName} ${contact.lastName}] favorite toggled to: ${contact.isFavorite}`
@@ -583,14 +709,21 @@ export class ContactStorageService {
   }
 
   public deleteContact(id: string): boolean {
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     const target = this.contacts.find((c) => c.id === id && c.userId === this.currentUser?.id);
     if (!target) {
       slf4j.warn('c.e.cms.exception.ResourceNotFoundException', `Delete failed: Contact [${id}] not found.`);
       return false;
     }
 
-    this.contacts = this.contacts.filter((c) => c.id !== id);
-    this.saveContacts();
+    this.contacts = this.contacts.filter((c) =>
+      !(c.id === id && c.userId === this.currentUser?.id)
+    );
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist contact deletion.');
+    }
 
     slf4j.info(
       'c.e.cms.service.ContactServiceImpl',
@@ -601,12 +734,17 @@ export class ContactStorageService {
   }
 
   public bulkDelete(ids: string[]): number {
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     const initialCount = this.contacts.filter((c) => c.userId === this.currentUser?.id).length;
     this.contacts = this.contacts.filter((c) =>
       c.userId !== this.currentUser?.id || !ids.includes(c.id)
     );
     const deletedCount = initialCount - this.contacts.filter((c) => c.userId === this.currentUser?.id).length;
-    this.saveContacts();
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist bulk contact deletion.');
+    }
 
     slf4j.info(
       'c.e.cms.service.ContactServiceImpl',
@@ -617,8 +755,18 @@ export class ContactStorageService {
   }
 
   public resetToDefaults() {
-    this.contacts = this.copyInitialContacts(this.currentUser?.id || INITIAL_USER.id);
-    this.saveContacts();
+    if (!this.currentUser) throw new Error('Not logged in');
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
+    const activeUserId = this.currentUser.id;
+    this.contacts = [
+      ...this.contacts.filter((contact) => contact.userId !== activeUserId),
+      ...this.copyInitialContacts(activeUserId),
+    ];
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist contact reset.');
+    }
     slf4j.info(
       'c.e.cms.repository.DatabaseSeeder',
       `Database reset to default enterprise sample dataset (${INITIAL_CONTACTS.length} records).`
@@ -626,6 +774,9 @@ export class ContactStorageService {
   }
 
   public importContacts(rawContacts: Partial<Contact>[]): number {
+    if (!this.currentUser) throw new Error('Not logged in');
+    this.refreshContactsFromStorage();
+    const previousContacts = [...this.contacts];
     let imported = 0;
     const now = new Date().toISOString();
 
@@ -658,7 +809,10 @@ export class ContactStorageService {
       imported++;
     }
 
-    this.saveContacts();
+    if (!this.saveContacts()) {
+      this.contacts = previousContacts;
+      throw new Error('Failed to persist imported contacts.');
+    }
     slf4j.info(
       'c.e.cms.service.ContactDataTransferService',
       `Batch import completed successfully. Imported ${imported} new contacts into persistence layer.`
@@ -750,20 +904,35 @@ export class ContactStorageService {
   }
 
   public exportToVCard(contact: Contact): string {
-    const primaryEmail = contact.emails.find((e) => e.isPrimary)?.email || contact.emails[0]?.email || '';
-    const primaryPhone = contact.phones.find((p) => p.isPrimary)?.number || contact.phones[0]?.number || '';
+    const escapeText = (value: string): string =>
+      value
+        .replace(/\\/g, '\\\\')
+        .replace(/\r\n|\r|\n/g, '\\n')
+        .replace(/,/g, '\\,')
+        .replace(/;/g, '\\;');
+
+    const lastName = escapeText(contact.lastName);
+    const firstName = escapeText(contact.firstName);
+    const fullName = escapeText(`${contact.firstName} ${contact.lastName}`);
+    const company = escapeText(contact.company);
+    const title = escapeText(contact.title);
+    const address = escapeText(contact.address || '');
+    const city = escapeText(contact.city || '');
+    const state = escapeText(contact.state || '');
+    const country = escapeText(contact.country || '');
+    const notes = escapeText(contact.notes || '');
 
     const lines = [
       'BEGIN:VCARD',
       'VERSION:3.0',
-      `N:${contact.lastName};${contact.firstName};;;`,
-      `FN:${contact.firstName} ${contact.lastName}`,
-      contact.company ? `ORG:${contact.company};` : '',
-      contact.title ? `TITLE:${contact.title}` : '',
+      `N:${lastName};${firstName};;;`,
+      `FN:${fullName}`,
+      contact.company ? `ORG:${company};` : '',
+      contact.title ? `TITLE:${title}` : '',
       ...contact.emails.map((e) => `EMAIL;type=INTERNET;type=${e.label.toUpperCase()}:${e.email}`),
       ...contact.phones.map((p) => `TEL;type=${p.label.toUpperCase()}:${p.number}`),
-      contact.address ? `ADR;type=WORK:;;${contact.address};${contact.city || ''};${contact.state || ''};;${contact.country || ''}` : '',
-      contact.notes ? `NOTE:${contact.notes}` : '',
+      contact.address ? `ADR;type=WORK:;;${address};${city};${state};;${country}` : '',
+      contact.notes ? `NOTE:${notes}` : '',
       'END:VCARD',
     ].filter(Boolean);
 

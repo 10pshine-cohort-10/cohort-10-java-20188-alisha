@@ -7,6 +7,7 @@ import { Contact, EmailEntry, EmailLabel, PhoneEntry, PhoneLabel, User } from '.
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const TOKEN_KEY = 'cms_jwt_token';
+let inMemoryAuthToken: string | null = null;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -41,8 +42,9 @@ const parsePhoneLabel = (value: unknown): PhoneLabel => {
 
 const parseCategory = (value: unknown): Contact['category'] => {
   if (value === undefined || value === null || value === 'General') return 'General';
-  if (value === 'Clients' || value === 'Partners' || value === 'Vendors' || value === 'Team') {
-    return value;
+  if (typeof value === 'string') {
+    const category = value.trim();
+    if (category) return category;
   }
   throw new Error('Invalid API response: contact category is unsupported.');
 };
@@ -134,14 +136,29 @@ export const isBackendApiEnabled = (): boolean =>
   import.meta.env.VITE_USE_BACKEND_API === 'true';
 
 export function getAuthToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if (saved !== null) {
+      inMemoryAuthToken = saved;
+    } else {
+      inMemoryAuthToken = null;
+    }
+  } catch {
+    // Storage may be blocked by browser policy.
+  }
+  return inMemoryAuthToken;
 }
 
 export function setAuthToken(token: string | null) {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
+  inMemoryAuthToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // Keep the in-memory token usable if persistence is unavailable.
   }
 }
 

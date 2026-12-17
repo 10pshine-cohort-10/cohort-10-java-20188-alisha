@@ -23,11 +23,28 @@ class Slf4jLoggerService {
     try {
       const saved = localStorage.getItem('cms_slf4j_logs');
       if (saved) {
-        this.logs = JSON.parse(saved);
+        const parsed: unknown = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.every(this.isLogEntry)) {
+          this.logs = parsed;
+        } else {
+          this.logs = [];
+        }
       }
     } catch {
       this.logs = [];
     }
+  }
+
+  private isLogEntry(value: unknown): value is LogEntry {
+    if (typeof value !== 'object' || value === null) return false;
+    const entry = value as Record<string, unknown>;
+    return typeof entry.id === 'string'
+      && typeof entry.timestamp === 'string'
+      && (entry.level === 'INFO' || entry.level === 'WARN' || entry.level === 'ERROR' || entry.level === 'DEBUG')
+      && typeof entry.logger === 'string'
+      && typeof entry.thread === 'string'
+      && typeof entry.message === 'string'
+      && (entry.details === undefined || typeof entry.details === 'string');
   }
 
   private persist() {
@@ -40,13 +57,23 @@ class Slf4jLoggerService {
 
   private notify() {
     const copy = [...this.logs];
-    this.listeners.forEach((listener) => listener(copy));
+    this.listeners.forEach((listener) => {
+      try {
+        listener(copy);
+      } catch {
+        // Listener failures must not stop logging or persistence.
+      }
+    });
     this.persist();
   }
 
   public subscribe(listener: LogListener): () => void {
     this.listeners.add(listener);
-    listener([...this.logs]);
+    try {
+      listener([...this.logs]);
+    } catch {
+      this.listeners.delete(listener);
+    }
     return () => {
       this.listeners.delete(listener);
     };
