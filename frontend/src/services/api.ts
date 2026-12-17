@@ -41,9 +41,10 @@ const parsePhoneLabel = (value: unknown): PhoneLabel => {
 };
 
 const parseCategory = (value: unknown): Contact['category'] => {
-  if (value === undefined || value === null || value === 'General') return 'General';
+  if (value === undefined || value === null) return 'General';
   if (typeof value === 'string') {
     const category = value.trim();
+    if (!category) return 'General';
     if (category) return category;
   }
   throw new Error('Invalid API response: contact category is unsupported.');
