@@ -470,7 +470,7 @@ export class ContactStorageService {
 
       const passwordUpdated = await this.withStorageLock('credentials', () => {
         if (this.sessionGeneration !== initiatingGeneration || this.currentUser?.id !== authenticatedUser.id) {
-          return false;
+          return 'stale';
         }
         const latestParsed: unknown = JSON.parse(
           localStorage.getItem(STORAGE_KEY_REGISTERED_USERS) || '[]'
@@ -479,13 +479,16 @@ export class ContactStorageService {
           ? latestParsed.filter(isCredentialRecord)
           : [];
         const latestIndex = latestUsers.findIndex((u) => u.id === authenticatedUser.id);
-        if (latestIndex === -1) return false;
+        if (latestIndex === -1) return 'missing';
         latestUsers[latestIndex].passwordHash = newPasswordHash;
         latestUsers[latestIndex].salt = newSalt;
         localStorage.setItem(STORAGE_KEY_REGISTERED_USERS, JSON.stringify(latestUsers));
-        return true;
+        return 'updated';
       });
-      if (!passwordUpdated) {
+      if (passwordUpdated === 'stale') {
+        return { success: false, message: 'Password change was superseded by a session change.' };
+      }
+      if (passwordUpdated === 'missing') {
         return { success: false, message: 'Credential record does not exist.' };
       }
 
