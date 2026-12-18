@@ -153,7 +153,8 @@ public class ContactServiceImpl implements ContactService {
         contact.setCity(request.getCity() != null ? request.getCity().trim() : null);
         contact.setState(request.getState() != null ? request.getState().trim() : null);
         contact.setCountry(request.getCountry() != null ? request.getCountry().trim() : null);
-        contact.setCategory(request.getCategory() != null ? request.getCategory() : "General");
+        String category = request.getCategory() == null ? "" : request.getCategory().trim();
+        contact.setCategory(category.isEmpty() ? "General" : category);
         contact.setIsFavorite(Boolean.TRUE.equals(request.getIsFavorite()));
         contact.setAvatarColor(request.getAvatarColor() != null ? request.getAvatarColor() : "indigo");
         contact.setNotes(request.getNotes() != null ? request.getNotes().trim() : null);
