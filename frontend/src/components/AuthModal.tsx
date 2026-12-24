@@ -67,6 +67,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    setErrors({});
     setIsSubmitting(true);
     try {
       if (isBackendApiEnabled()) {
@@ -130,6 +131,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    setErrors({});
     setIsSubmitting(true);
     const identifier = regType === 'email' ? regEmail.trim() : regPhone.trim();
     try {
@@ -238,7 +240,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     value={loginIdentifier}
                     onChange={(e) => {
                       setLoginIdentifier(e.target.value);
-                      if (errors.loginIdentifier) setErrors((prev) => ({ ...prev, loginIdentifier: '' }));
+                      setErrors((prev) => {
+                        const { form, loginIdentifier: _identifier, ...rest } = prev;
+                        void _identifier;
+                        return rest;
+                      });
                     }}
                     placeholder="alex.wright@apexenterprise.com or +1 415..."
                     className={`w-full pl-9 pr-3 py-2 text-sm rounded-lg border bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 ${
@@ -263,7 +269,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     value={loginPassword}
                     onChange={(e) => {
                       setLoginPassword(e.target.value);
-                      if (errors.loginPassword) setErrors((prev) => ({ ...prev, loginPassword: '' }));
+                      setErrors((prev) => {
+                        const { form, loginPassword: _password, ...rest } = prev;
+                        void _password;
+                        return rest;
+                      });
                     }}
                     placeholder="Enter account password"
                     className={`w-full pl-9 pr-10 py-2 text-sm rounded-lg border bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 ${
@@ -339,7 +349,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     id="register-full-name"
                     type="text"
                     value={regFullName}
-                    onChange={(e) => setRegFullName(e.target.value)}
+                    onChange={(e) => {
+                      setRegFullName(e.target.value);
+                      setErrors((prev) => ({ ...prev, regFullName: '', form: '' }));
+                    }}
                     placeholder="e.g. Eleanor Vance"
                     className="w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />
@@ -361,7 +374,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       id="register-email"
                       type="email"
                       value={regEmail}
-                      onChange={(e) => setRegEmail(e.target.value)}
+                      onChange={(e) => {
+                        setRegEmail(e.target.value);
+                        setErrors((prev) => ({ ...prev, regEmail: '', form: '' }));
+                      }}
                       placeholder="eleanor.vance@company.com"
                       className="w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
@@ -381,7 +397,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       id="register-phone"
                       type="tel"
                       value={regPhone}
-                      onChange={(e) => setRegPhone(e.target.value)}
+                      onChange={(e) => {
+                        setRegPhone(e.target.value);
+                        setErrors((prev) => ({ ...prev, regPhone: '', form: '' }));
+                      }}
                       placeholder="+1 (555) 234-5678"
                       className="w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
@@ -420,7 +439,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     id="register-password"
                     type={showRegPassword ? 'text' : 'password'}
                     value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
+                    onChange={(e) => {
+                      setRegPassword(e.target.value);
+                      setErrors((prev) => ({ ...prev, regPassword: '', form: '' }));
+                    }}
                     placeholder="Min 8 chars"
                     className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />
@@ -437,7 +459,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     id="register-confirm-password"
                     type={showRegPassword ? 'text' : 'password'}
                     value={regConfirmPassword}
-                    onChange={(e) => setRegConfirmPassword(e.target.value)}
+                    onChange={(e) => {
+                      setRegConfirmPassword(e.target.value);
+                      setErrors((prev) => ({ ...prev, regConfirmPassword: '', form: '' }));
+                    }}
                     placeholder="Re-enter password"
                     className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />

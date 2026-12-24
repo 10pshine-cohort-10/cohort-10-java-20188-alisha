@@ -32,7 +32,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center justify-between h-16 gap-4">
           {/* Left: Brand & Navigation */}
           <div className="flex items-center gap-6">
-            <div
+            <button
+              type="button"
               onClick={() => onNavigate('contacts')}
               className="flex items-center gap-2.5 cursor-pointer select-none"
             >
@@ -47,11 +48,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                   Enterprise
                 </span>
               </div>
-            </div>
+            </button>
 
             {/* Navigation links (clean typography, no pill shapes) */}
             <nav className="hidden md:flex items-center gap-1">
               <button
+                aria-current={activeView === 'contacts' ? 'page' : undefined}
                 onClick={() => onNavigate('contacts')}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                   activeView === 'contacts'
@@ -62,6 +64,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Contacts Directory
               </button>
               <button
+                aria-current={activeView === 'profile' ? 'page' : undefined}
                 onClick={() => onNavigate('profile')}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                   activeView === 'profile'

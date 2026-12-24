@@ -54,7 +54,11 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         const updatedUser = await backendApi.updateProfile(payload);
         onProfileUpdated(updatedUser);
       } else {
-        const result = storage.updateProfile(payload);
+        const result = await storage.updateProfile({
+          ...payload,
+          phone: phone.trim(),
+          company: company.trim(),
+        });
         if (!result.success) {
           showToast('error', 'Update Failed', result.message);
           return;

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Search,
   Plus,
@@ -27,7 +27,7 @@ import {
   Copy,
   Check
 } from 'lucide-react';
-import { Contact, SortConfig, FilterConfig, PaginationConfig } from '../types';
+import { Contact, EmailEntry, PhoneEntry, SortConfig, FilterConfig, PaginationConfig } from '../types';
 import { storage } from '../services/storage';
 import { backendApi, isBackendApiEnabled } from '../services/api';
 import { INITIAL_CONTACTS } from '../data/mockContacts';
@@ -52,6 +52,7 @@ interface ContactListProps {
   onViewContactDetail: (contact: Contact) => void;
   onToggleFavorite: (id: string) => void;
   onRefresh: () => void;
+  selectionResetVersion?: number;
 }
 
 const parseCsvRows = (source: string): string[][] => {
@@ -97,6 +98,46 @@ const parseCsvRows = (source: string): string[][] => {
 
 const MAX_BACKEND_BULK_SELECTION = 100;
 
+function parseExportEntries(value: string, kind: 'email'): EmailEntry[];
+function parseExportEntries(value: string, kind: 'phone'): PhoneEntry[];
+function parseExportEntries(value: string, kind: 'email' | 'phone'): Array<EmailEntry | PhoneEntry> {
+  if (!value.trim()) return [];
+  return value.split(';').map((entry, index) => {
+    const match = entry.trim().match(/^(.+?)\s+\(([^)]+)\)$/);
+    const rawValue = match ? match[1].trim() : entry.trim();
+    const label = match ? match[2].trim() : 'work';
+    if (!rawValue) return null;
+    if (kind === 'email') {
+      return {
+        id: `em_imp_${index}`,
+        email: rawValue,
+        label: (['work', 'personal', 'other'].includes(label) ? label : 'work') as EmailEntry['label'],
+        isPrimary: index === 0,
+      };
+    }
+    return {
+      id: `ph_imp_${index}`,
+      number: rawValue,
+      label: (['work', 'mobile', 'home', 'personnel', 'other'].includes(label) ? label : 'work') as PhoneEntry['label'],
+      isPrimary: index === 0,
+    };
+  }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+}
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+
+const validateImportedContact = (value: unknown): Partial<Contact> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const stringFields = ['firstName', 'lastName', 'title', 'company', 'department', 'address', 'city', 'state', 'country', 'notes', 'category'];
+  if (stringFields.some((field) => record[field] !== undefined && !isString(record[field]))) return null;
+  if (record.emails !== undefined && !Array.isArray(record.emails)) return null;
+  if (record.phones !== undefined && !Array.isArray(record.phones)) return null;
+  if (Array.isArray(record.emails) && record.emails.some((entry) => !entry || typeof entry !== 'object' || typeof (entry as Record<string, unknown>).email !== 'string')) return null;
+  if (Array.isArray(record.phones) && record.phones.some((entry) => !entry || typeof entry !== 'object' || typeof (entry as Record<string, unknown>).number !== 'string')) return null;
+  return record as Partial<Contact>;
+};
+
 export const ContactList: React.FC<ContactListProps> = ({
   contacts,
   pagination,
@@ -116,11 +157,16 @@ export const ContactList: React.FC<ContactListProps> = ({
   onViewContactDetail,
   onToggleFavorite,
   onRefresh,
+  selectionResetVersion = 0,
 }) => {
   const { showToast } = useToast();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [selectionResetVersion]);
 
   // Bulk select toggles
   const isAllSelected = contacts.length > 0 && contacts.every((c) => selectedIds.includes(c.id));
@@ -189,6 +235,10 @@ export const ContactList: React.FC<ContactListProps> = ({
       const listToExport = selectedIds.length > 0
         ? allContacts.filter((contact) => selectedIds.includes(contact.id))
         : allContacts;
+      if (listToExport.length === 0) {
+        showToast('error', 'Export Failed', 'No contacts are available to export.');
+        return;
+      }
       const csvData = storage.exportToCSV(listToExport);
       const blob = new Blob([csvData], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -212,14 +262,21 @@ export const ContactList: React.FC<ContactListProps> = ({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const result = event.target?.result;
         if (typeof result !== 'string') throw new Error('The selected file could not be read as text.');
         const text = result;
         if (file.name.endsWith('.json')) {
-          const parsed = JSON.parse(text);
-          const count = storage.importContacts(Array.isArray(parsed) ? parsed : [parsed]);
+          const parsed: unknown = JSON.parse(text);
+          const rawRecords = Array.isArray(parsed) ? parsed : [parsed];
+          const validRecords = rawRecords.map(validateImportedContact);
+          const invalidCount = validRecords.filter((record) => record === null).length;
+          if (invalidCount > 0) {
+            showToast('error', 'Import Failed', `${invalidCount} invalid JSON record(s) were not imported.`);
+            return;
+          }
+          const count = await storage.importContacts(validRecords.filter((record): record is Partial<Contact> => record !== null));
           showToast('success', 'Import Successful', `Imported ${count} contacts from JSON.`);
         } else {
           const rows = parseCsvRows(text.replace(/^\uFEFF/, ''));
@@ -237,19 +294,21 @@ export const ContactList: React.FC<ContactListProps> = ({
                 title: cols[2] || '',
                 company: cols[3] || '',
                 department: cols[4] || '',
-                emails: cols[5]
-                  ? [{ id: `em_imp_${i}`, email: cols[5], label: 'work', isPrimary: true }]
-                  : [],
-                phones: cols[7]
-                  ? [{ id: `ph_imp_${i}`, number: cols[7], label: 'work', isPrimary: true }]
-                  : [],
+                emails: parseExportEntries(cols[6] || cols[5] || '', 'email'),
+                phones: parseExportEntries(cols[8] || cols[7] || '', 'phone'),
+                address: cols[9] || '',
+                city: cols[10] || '',
+                state: cols[11] || '',
+                country: cols[12] || '',
+                category: cols[13] || 'General',
+                notes: cols[14] || '',
               });
             }
           }
-          const count = storage.importContacts(importedContacts);
+          const count = await storage.importContacts(importedContacts);
           showToast('success', 'Import Successful', `Imported ${count} contacts from CSV.`);
         }
-        onRefresh();
+        await Promise.resolve(onRefresh());
       } catch (err) {
         showToast('error', 'Import Failed', 'Failed to parse file: ' + String(err));
       }
@@ -394,11 +453,17 @@ export const ContactList: React.FC<ContactListProps> = ({
 
           {/* Reset Demo Data */}
           {!isBackendApiEnabled() && <button
-            onClick={() => {
+            onClick={async () => {
               if (!window.confirm(`Reset the directory to ${INITIAL_CONTACTS.length} default contacts? This replaces current contact data.`)) return;
-              storage.resetToDefaults();
-              onRefresh();
-              showToast('info', 'Directory Reset', `Restored ${INITIAL_CONTACTS.length} default enterprise contacts.`);
+              try {
+                await storage.resetToDefaults();
+                setSelectedIds([]);
+                await Promise.resolve(onRefresh());
+                showToast('info', 'Directory Reset', `Restored ${INITIAL_CONTACTS.length} default enterprise contacts.`);
+              } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to reset the directory.';
+                showToast('error', 'Reset Failed', message);
+              }
             }}
             className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200"
             title="Reset directory to standard sample dataset"

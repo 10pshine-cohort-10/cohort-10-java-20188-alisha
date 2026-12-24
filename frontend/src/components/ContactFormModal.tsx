@@ -17,7 +17,7 @@ import { COUNTRIES } from '../data/countries';
 interface ContactFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => void;
+  onSave: (data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   initialContact?: Contact | null;
   mode: 'create' | 'edit';
 }
@@ -198,7 +198,7 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
   };
 
   // Form Validation & Submit
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const newErrors: { [key: string]: string } = {};
 
@@ -241,22 +241,26 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
       validPhones[0].isPrimary = true;
     }
 
-    onSave({
-      firstName: firstName.trim(),
-      lastName: lastName.trim(),
-      title: title.trim(),
-      company: company.trim(),
-      department: department.trim(),
-      emails: validEmails.length > 0 ? validEmails : [{ id: `em-${Date.now()}`, email: '', label: 'work', isPrimary: true }],
-      phones: validPhones.length > 0 ? validPhones : [{ id: `ph-${Date.now()}`, number: '', label: 'work', isPrimary: true }],
-      address: address.trim(),
-      city: city.trim(),
-      state: state.trim(),
-      country: country.trim(),
-      notes: notes.trim(),
-      category,
-      isFavorite,
-    });
+    try {
+      await onSave({
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        title: title.trim(),
+        company: company.trim(),
+        department: department.trim(),
+        emails: validEmails,
+        phones: validPhones,
+        address: address.trim(),
+        city: city.trim(),
+        state: state.trim(),
+        country: country.trim(),
+        notes: notes.trim(),
+        category,
+        isFavorite,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (

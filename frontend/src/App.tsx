@@ -2,7 +2,7 @@
  * Contact Management System - Enterprise Application Entry
  */
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { ContactList } from './components/ContactList';
 import { ContactFormModal } from './components/ContactFormModal';
@@ -65,6 +65,10 @@ function ContactAppContent() {
   const [targetContact, setTargetContact] = useState<Contact | null>(null);
   const [bulkDeleteIds, setBulkDeleteIds] = useState<string[]>([]);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [selectionResetVersion, setSelectionResetVersion] = useState(0);
+  const contactRequestGeneration = useRef(0);
+  const authGeneration = useRef(0);
+  const formInstanceGeneration = useRef(0);
 
   // Load and refresh contacts
   const refreshContacts = useCallback(async () => {
@@ -73,6 +77,8 @@ function ContactAppContent() {
         setDataResponse(EMPTY_CONTACTS_RESPONSE);
         return;
       }
+      const requestGeneration = ++contactRequestGeneration.current;
+      const requestAuthGeneration = authGeneration.current;
       try {
         const response = await backendApi.listContacts({
           search: filterConfig.searchQuery,
@@ -83,7 +89,8 @@ function ContactAppContent() {
           sortBy: sortConfig.key === 'name' ? 'lastName' : String(sortConfig.key),
           sortDir: sortConfig.direction,
         });
-        setDataResponse({
+        if (requestGeneration !== contactRequestGeneration.current || requestAuthGeneration !== authGeneration.current) return;
+        const nextResponse: ContactsResponse = {
           contacts: response.contacts,
           pagination: {
             page: response.page,
@@ -94,15 +101,20 @@ function ContactAppContent() {
           totalFiltered: response.totalItems,
           totalAll: response.totalAll,
           totalFavorites: response.totalFavorites,
-        });
+        };
+        setDataResponse(nextResponse);
+        return nextResponse;
       } catch (error) {
+        if (requestGeneration !== contactRequestGeneration.current || requestAuthGeneration !== authGeneration.current) return;
         const message = error instanceof Error ? error.message : 'Unable to load contacts.';
         showToast('error', 'Contacts Unavailable', message);
       }
       return;
     }
     try {
-      setDataResponse(storage.getContacts(filterConfig, sortConfig, page, pageSize));
+      const nextResponse = storage.getContacts(filterConfig, sortConfig, page, pageSize);
+      setDataResponse(nextResponse);
+      return nextResponse;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load contacts.';
       showToast('error', 'Contacts Unavailable', message);
@@ -115,15 +127,21 @@ function ContactAppContent() {
 
   useEffect(() => {
     if (!isBackendApiEnabled() || !getAuthToken()) return;
+    const startupAuthGeneration = authGeneration.current;
     let active = true;
     backendApi.getProfile()
       .then((user) => {
-        if (active) setCurrentUser(user);
+        if (active && startupAuthGeneration === authGeneration.current) setCurrentUser(user);
       })
       .catch((error: unknown) => {
-        if (!active) return;
+        if (!active || startupAuthGeneration !== authGeneration.current) return;
         setAuthToken(null);
         setCurrentUser(null);
+        ++contactRequestGeneration.current;
+        setDataResponse(EMPTY_CONTACTS_RESPONSE);
+        setTargetContact(null);
+        setBulkDeleteIds([]);
+        setSelectionResetVersion((version) => version + 1);
         const message = error instanceof Error ? error.message : 'Session expired. Please sign in again.';
         showToast('error', 'Session Expired', message);
       });
@@ -150,10 +168,13 @@ function ContactAppContent() {
 
   // Modal 2: Create Contact Handler
   const handleCreateContact = async (data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
+    const formGeneration = formInstanceGeneration.current;
     try {
-      const created = isBackendApiEnabled() ? await backendApi.createContact(data) : storage.createContact(data);
+      const created = isBackendApiEnabled()
+        ? await backendApi.createContact(data)
+        : await storage.createContact(data);
       await refreshContacts();
-      setIsCreateModalOpen(false);
+      if (formGeneration === formInstanceGeneration.current) setIsCreateModalOpen(false);
       showToast(
         'success',
         'Contact Created',
@@ -168,13 +189,17 @@ function ContactAppContent() {
   // Modal 1: Update Contact Handler
   const handleUpdateContact = async (data: Omit<Contact, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
     if (!targetContact) return;
+    const formGeneration = formInstanceGeneration.current;
+    const targetId = targetContact.id;
     try {
       const updated = isBackendApiEnabled()
-        ? await backendApi.updateContact(targetContact.id, data)
-        : storage.updateContact(targetContact.id, data);
+        ? await backendApi.updateContact(targetId, data)
+        : await storage.updateContact(targetId, data);
       await refreshContacts();
-      setIsEditModalOpen(false);
-      setTargetContact(updated);
+      if (formGeneration === formInstanceGeneration.current) {
+        setIsEditModalOpen(false);
+        setTargetContact((prev) => prev?.id === targetId ? updated : prev);
+      }
       showToast(
         'success',
         'Contact Updated',
@@ -195,19 +220,26 @@ function ContactAppContent() {
           if (bulkDeleteIds.length > 0) {
             const count = isBackendApiEnabled()
               ? (await backendApi.bulkDelete(bulkDeleteIds)).deletedCount
-              : storage.bulkDelete(bulkDeleteIds);
+              : await storage.bulkDelete(bulkDeleteIds);
             setBulkDeleteIds([]);
+            setSelectionResetVersion((version) => version + 1);
             setIsDeleteModalOpen(false);
-            await refreshContacts();
+            const refreshed = await refreshContacts();
+            if (refreshed && page > refreshed.pagination.totalPages) {
+              setPage(refreshed.pagination.totalPages);
+            }
             showToast('success', 'Contacts Deleted', `Successfully purged ${count} contacts from database.`);
           } else if (targetContact) {
             const name = `${targetContact.firstName} ${targetContact.lastName}`;
             if (isBackendApiEnabled()) await backendApi.deleteContact(targetContact.id);
-            else storage.deleteContact(targetContact.id);
+            else await storage.deleteContact(targetContact.id);
             setIsDeleteModalOpen(false);
             setIsDetailModalOpen(false);
             setTargetContact(null);
-            await refreshContacts();
+            const refreshed = await refreshContacts();
+            if (refreshed && page > refreshed.pagination.totalPages) {
+              setPage(refreshed.pagination.totalPages);
+            }
             showToast('success', 'Contact Deleted', `${name} has been removed.`);
           }
         } catch (error) {
@@ -227,11 +259,11 @@ function ContactAppContent() {
     try {
       const isFav = isBackendApiEnabled()
         ? (await backendApi.toggleFavorite(id)).isFavorite
-        : storage.toggleFavorite(id);
+        : await storage.toggleFavorite(id);
       await refreshContacts();
-      if (targetContact && targetContact.id === id) {
-        setTargetContact((prev) => (prev ? { ...prev, isFavorite: isFav } : null));
-      }
+      setTargetContact((prev) =>
+        prev && prev.id === id ? { ...prev, isFavorite: isFav } : prev
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not update favorite status.';
       showToast('error', 'Favorite Update Failed', message);
@@ -240,14 +272,33 @@ function ContactAppContent() {
 
   // Auth Operations
   const handleLogout = () => {
+    ++authGeneration.current;
+    ++contactRequestGeneration.current;
+    ++formInstanceGeneration.current;
     if (isBackendApiEnabled()) setAuthToken(null);
     else storage.logout();
     setCurrentUser(null);
+    setDataResponse(EMPTY_CONTACTS_RESPONSE);
+    setTargetContact(null);
+    setBulkDeleteIds([]);
+    setIsCreateModalOpen(false);
+    setIsEditModalOpen(false);
+    setIsDeleteModalOpen(false);
+    setIsDetailModalOpen(false);
+    setIsChangePasswordOpen(false);
+    setSelectionResetVersion((version) => version + 1);
     setIsAuthModalOpen(true);
     showToast('info', 'Signed Out', 'Your active user session has ended.');
   };
 
   const handleAuthSuccess = (user: User) => {
+    ++authGeneration.current;
+    ++contactRequestGeneration.current;
+    ++formInstanceGeneration.current;
+    setDataResponse(EMPTY_CONTACTS_RESPONSE);
+    setTargetContact(null);
+    setBulkDeleteIds([]);
+    setSelectionResetVersion((version) => version + 1);
     setCurrentUser(user);
     setIsAuthModalOpen(false);
     setActiveView('contacts');
@@ -274,7 +325,10 @@ function ContactAppContent() {
         currentUser={currentUser}
         activeView={activeView}
         onNavigate={(view) => setActiveView(view)}
-        onOpenCreateModal={() => setIsCreateModalOpen(true)}
+        onOpenCreateModal={() => {
+          ++formInstanceGeneration.current;
+          setIsCreateModalOpen(true);
+        }}
         onLogout={handleLogout}
         searchQuery={filterConfig.searchQuery}
         onSearchChange={(q) => handleFilterChange({ searchQuery: q })}
@@ -312,8 +366,12 @@ function ContactAppContent() {
                 setPageSize(ps);
                 setPage(1);
               }}
-              onOpenCreateModal={() => setIsCreateModalOpen(true)}
+              onOpenCreateModal={() => {
+                ++formInstanceGeneration.current;
+                setIsCreateModalOpen(true);
+              }}
               onOpenEditModal={(c) => {
+                ++formInstanceGeneration.current;
                 setTargetContact(c);
                 setIsEditModalOpen(true);
               }}
@@ -333,6 +391,7 @@ function ContactAppContent() {
               }}
               onToggleFavorite={handleToggleFavorite}
               onRefresh={refreshContacts}
+              selectionResetVersion={selectionResetVersion}
             />
           </div>
         ) : (
@@ -363,7 +422,10 @@ function ContactAppContent() {
       {/* Modal 2: Create Contact Modal */}
       <ContactFormModal
         isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
+        onClose={() => {
+          ++formInstanceGeneration.current;
+          setIsCreateModalOpen(false);
+        }}
         onSave={handleCreateContact}
         mode="create"
       />
@@ -372,6 +434,7 @@ function ContactAppContent() {
       <ContactFormModal
         isOpen={isEditModalOpen}
         onClose={() => {
+          ++formInstanceGeneration.current;
           setIsEditModalOpen(false);
           setTargetContact(null);
         }}
@@ -403,6 +466,7 @@ function ContactAppContent() {
         }}
         contact={targetContact}
         onEdit={(c) => {
+          ++formInstanceGeneration.current;
           setIsDetailModalOpen(false);
           setTargetContact(c);
           setIsEditModalOpen(true);

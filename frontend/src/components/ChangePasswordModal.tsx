@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Lock, Eye, EyeOff, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { storage } from '../services/storage';
 import { backendApi, isBackendApiEnabled } from '../services/api';
@@ -11,6 +11,9 @@ interface ChangePasswordModalProps {
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClose }) => {
   const { showToast } = useToast();
+  const firstInputRef = useRef<HTMLInputElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -22,7 +25,41 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (isOpen) {
+      wasOpenRef.current = true;
+      previouslyFocusedRef.current = document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+      firstInputRef.current?.focus();
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      previouslyFocusedRef.current?.focus();
+    }
+  }, [isOpen]);
+
+  useEffect(() => () => {
+    previouslyFocusedRef.current?.focus();
+  }, []);
+
   if (!isOpen) return null;
+
+  const resetForm = () => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowCurrent(false);
+    setShowNew(false);
+    setShowConfirm(false);
+    setErrors({});
+  };
+
+  const handleClose = () => {
+    resetForm();
+    onClose();
+  };
 
   // Strength score calculation
   const hasMinLen = newPassword.length >= 8;
@@ -73,11 +110,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
         }
       }
       showToast('success', 'Password Updated', 'Your security credentials have been refreshed.');
-      onClose();
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setErrors({});
+      handleClose();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to update password.';
       setErrors({ currentPassword: message });
@@ -108,7 +141,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             type="button"
             className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/50 transition-colors"
             aria-label="Close dialog"
@@ -126,7 +159,10 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
             </label>
             <div className="relative">
               <input
+                ref={firstInputRef}
                 type={showCurrent ? 'text' : 'password'}
+                aria-invalid={errors.currentPassword ? 'true' : undefined}
+                aria-describedby={errors.currentPassword ? 'current-password-error' : undefined}
                 value={currentPassword}
                 onChange={(e) => {
                   setCurrentPassword(e.target.value);
@@ -146,7 +182,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
               </button>
             </div>
             {errors.currentPassword && (
-              <p className="mt-1 text-xs text-rose-600 flex items-center gap-1">
+              <p id="current-password-error" className="mt-1 text-xs text-rose-600 flex items-center gap-1">
                 <AlertCircle className="w-3.5 h-3.5" /> {errors.currentPassword}
               </p>
             )}
@@ -160,6 +196,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
             <div className="relative">
               <input
                 type={showNew ? 'text' : 'password'}
+                aria-invalid={errors.newPassword ? 'true' : undefined}
+                aria-describedby={errors.newPassword ? 'new-password-error' : undefined}
                 value={newPassword}
                 onChange={(e) => {
                   setNewPassword(e.target.value);
@@ -179,7 +217,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
               </button>
             </div>
             {errors.newPassword && (
-              <p className="mt-1 text-xs text-rose-600 flex items-center gap-1">
+              <p id="new-password-error" className="mt-1 text-xs text-rose-600 flex items-center gap-1">
                 <AlertCircle className="w-3.5 h-3.5" /> {errors.newPassword}
               </p>
             )}
@@ -215,6 +253,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
             <div className="relative">
               <input
                 type={showConfirm ? 'text' : 'password'}
+                aria-invalid={errors.confirmPassword ? 'true' : undefined}
+                aria-describedby={errors.confirmPassword ? 'confirm-password-error' : undefined}
                 value={confirmPassword}
                 onChange={(e) => {
                   setConfirmPassword(e.target.value);
@@ -234,7 +274,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
               </button>
             </div>
             {errors.confirmPassword && (
-              <p className="mt-1 text-xs text-rose-600 flex items-center gap-1">
+              <p id="confirm-password-error" className="mt-1 text-xs text-rose-600 flex items-center gap-1">
                 <AlertCircle className="w-3.5 h-3.5" /> {errors.confirmPassword}
               </p>
             )}
@@ -249,7 +289,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={isSubmitting}
               className="px-4 py-2 text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors border border-slate-300 bg-white"
             >
